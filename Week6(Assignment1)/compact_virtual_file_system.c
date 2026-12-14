@@ -9,6 +9,7 @@
 #define NAME_LEN 50
 #define LINE_LEN 65536
 
+/* Cap NUM_BLOCKS at 5000 (~2.5 MB virtualDisk) to bound static memory usage and O(N) disk validation scans. */
 #if NUM_BLOCKS < 1 || NUM_BLOCKS > 5000
 #error NUM_BLOCKS must be between 1 and 5000
 #endif
@@ -562,7 +563,7 @@ static void changeDir(const char *name) {
 
 static void showDisk(void) {
     if (!freeListValid() || !ownershipValid()) {
-        printf("Error: Free block list is inconsistent.\n");
+        printf("Error: Disk metadata is inconsistent.\n");
         return;
     }
     int used = NUM_BLOCKS - freeCount;
