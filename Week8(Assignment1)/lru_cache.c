@@ -2,12 +2,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BUCKETS 2003
+// Prime number chosen to reduce hash collisions and distribute keys evenly across buckets
+#define HASH_TABLE_SIZE 2003
 #define MAX_LEN 1024
 
 typedef struct Node {
     int key;
-    char* data;
+    char* value;
     struct Node* prev;
     struct Node* next;
 } Node;
@@ -27,21 +28,27 @@ typedef struct {
     int capacity;
     int size;
     Queue queue;
-    Entry* table[BUCKETS];
+    Entry* table[HASH_TABLE_SIZE];
 } LRUCache;
 
 char* copyText(const char* text) {
     char* result = (char*)malloc(strlen(text) + 1);
-    if (result == NULL) exit(1);
+    if (result == NULL) {
+        fprintf(stderr, "Out of memory\n");
+        exit(1);
+    }
     strcpy(result, text);
     return result;
 }
 
-Node* newNode(int key, const char* data) {
+Node* newNode(int key, const char* value) {
     Node* node = (Node*)malloc(sizeof(Node));
-    if (node == NULL) exit(1);
+    if (node == NULL) {
+        fprintf(stderr, "Out of memory\n");
+        exit(1);
+    }
     node->key = key;
-    node->data = data == NULL ? NULL : copyText(data);
+    node->value = value == NULL ? NULL : copyText(value);
     node->prev = NULL;
     node->next = NULL;
     return node;
@@ -82,14 +89,14 @@ void queueFree(Queue* queue) {
     Node* current = queue->head;
     while (current != NULL) {
         Node* following = current->next;
-        free(current->data);
+        free(current->value);
         free(current);
         current = following;
     }
 }
 
 unsigned int hashKey(int key) {
-    return (unsigned int)key % BUCKETS;
+    return (unsigned int)key % HASH_TABLE_SIZE;
 }
 
 Node* tableFind(LRUCache* cache, int key) {
@@ -103,7 +110,10 @@ Node* tableFind(LRUCache* cache, int key) {
 
 void tableAdd(LRUCache* cache, int key, Node* node) {
     Entry* entry = (Entry*)malloc(sizeof(Entry));
-    if (entry == NULL) exit(1);
+    if (entry == NULL) {
+        fprintf(stderr, "Out of memory\n");
+        exit(1);
+    }
     unsigned int bucket = hashKey(key);
     entry->key = key;
     entry->node = node;
@@ -130,7 +140,10 @@ void tableRemove(LRUCache* cache, int key) {
 LRUCache* createCache(int capacity) {
     if (capacity < 1 || capacity > 1000) return NULL;
     LRUCache* cache = (LRUCache*)calloc(1, sizeof(LRUCache));
-    if (cache == NULL) exit(1);
+    if (cache == NULL) {
+        fprintf(stderr, "Out of memory\n");
+        exit(1);
+    }
     cache->capacity = capacity;
     cache->size = 0;
     queueInit(&cache->queue);
@@ -139,7 +152,7 @@ LRUCache* createCache(int capacity) {
 
 void freeCache(LRUCache* cache) {
     if (cache == NULL) return;
-    for (int bucket = 0; bucket < BUCKETS; bucket++) {
+    for (int bucket = 0; bucket < HASH_TABLE_SIZE; bucket++) {
         Entry* current = cache->table[bucket];
         while (current != NULL) {
             Entry* following = current->next;
@@ -156,7 +169,7 @@ const char* get(LRUCache* cache, int key) {
     Node* node = tableFind(cache, key);
     if (node == NULL) return "NULL";
     queueMoveToFront(&cache->queue, node);
-    return node->data;
+    return node->value;
 }
 
 void put(LRUCache* cache, int key, const char* value) {
@@ -164,8 +177,8 @@ void put(LRUCache* cache, int key, const char* value) {
     Node* node = tableFind(cache, key);
     if (node != NULL) {
         char* fresh = copyText(value);
-        free(node->data);
-        node->data = fresh;
+        free(node->value);
+        node->value = fresh;
         queueMoveToFront(&cache->queue, node);
         return;
     }
@@ -173,7 +186,7 @@ void put(LRUCache* cache, int key, const char* value) {
         Node* last = queueRemoveLast(&cache->queue);
         if (last != NULL) {
             tableRemove(cache, last->key);
-            free(last->data);
+            free(last->value);
             free(last);
             cache->size--;
         }
@@ -204,7 +217,11 @@ int main(void) {
                 skipLine();
                 continue;
             }
-            if (capacity < 1 || capacity > 1000) continue;
+            if (capacity < 1 || capacity > 1000) {
+                fprintf(stderr, "Invalid capacity: %d (must be between 1 and 1000)\n", capacity);
+                skipLine();
+                continue;
+            }
             freeCache(cache);
             cache = createCache(capacity);
         }
@@ -222,6 +239,10 @@ int main(void) {
             }
             if (cache == NULL) printf("NULL\n");
             else printf("%s\n", get(cache, key));
+        }
+        else {
+            fprintf(stderr, "Unknown command: %s\n", command);
+            skipLine();
         }
     }
 
