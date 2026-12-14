@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
@@ -13,6 +14,8 @@
 #define LINE_LEN 256
 #define MAP_SIZE 101
 #define MAX_VALUE 100000
+#define PROCESS_TOKEN_COUNT 5
+#define EVENT_TOKEN_COUNT 3
 
 typedef enum {
     STATE_NEW,
@@ -28,20 +31,24 @@ typedef enum {
 } EventType;
 
 static const char *state_names[] = {
-    "NEW", "READY", "RUNNING", "WAITING", "TERMINATED"
+    [STATE_NEW] = "NEW",
+    [STATE_READY] = "READY",
+    [STATE_RUNNING] = "RUNNING",
+    [STATE_WAITING] = "WAITING",
+    [STATE_TERMINATED] = "TERMINATED"
 };
 
 typedef struct Pcb {
     char name[NAME_LEN];
-    int id;
-    int burst;
+    int pid;
+    int burst_time;
     int io_start;
-    int io_time;
+    int io_duration;
     int cpu_done;
     int io_left;
-    int order;
+    int input_order;
     int finish_time;
-    int killed;
+    bool killed;
     State state;
     struct Pcb *next_in_map;
     struct Pcb *next_in_queue;
@@ -116,21 +123,21 @@ static Pcb *queue_take(Queue *queue)
 
 static void queue_remove(Queue *queue, Pcb *target)
 {
-    Pcb *before = NULL;
+    Pcb *previous = NULL;
     Pcb *current = queue->head;
 
     while (current != NULL && current != target) {
-        before = current;
+        previous = current;
         current = current->next_in_queue;
     }
     if (current == NULL)
         return;
-    if (before == NULL)
+    if (previous == NULL)
         queue->head = current->next_in_queue;
     else
-        before->next_in_queue = current->next_in_queue;
+        previous->next_in_queue = current->next_in_queue;
     if (queue->tail == current)
-        queue->tail = before;
+        queue->tail = previous;
     current->next_in_queue = NULL;
     queue->size--;
 }
@@ -144,14 +151,14 @@ static Pcb *map_find(HashMap *map, int id)
 {
     Pcb *process = map->slots[map_slot(id)];
 
-    while (process != NULL && process->id != id)
+    while (process != NULL && process->pid != id)
         process = process->next_in_map;
     return process;
 }
 
 static void map_add(HashMap *map, Pcb *process)
 {
-    unsigned int slot = map_slot(process->id);
+    unsigned int slot = map_slot(process->pid);
 
     process->next_in_map = map->slots[slot];
     map->slots[slot] = process;
@@ -168,7 +175,7 @@ static void list_add(ProcessList *processes, Pcb *process)
         processes->items = bigger;
         processes->capacity = new_capacity;
     }
-    process->order = processes->count;
+    process->input_order = processes->count;
     processes->items[processes->count] = process;
     processes->count++;
 }
@@ -219,13 +226,13 @@ static int split_tokens(const char *line, char tokens[][TOKEN_LEN], int max_toke
 
 static const char *check_process(const Pcb *process, HashMap *map)
 {
-    if (process->id <= 0)
+    if (process->pid <= 0)
         return "PID must be between 1 and 100000";
-    if (process->burst <= 0)
+    if (process->burst_time <= 0)
         return "burst time must be between 1 and 100000";
-    if (process->io_time > 0 && (process->io_start < 1 || process->io_start >= process->burst))
+    if (process->io_duration > 0 && (process->io_start < 1 || process->io_start >= process->burst_time))
         return "I/O start must be at least 1 and less than burst time";
-    if (map_find(map, process->id) != NULL)
+    if (map_find(map, process->pid) != NULL)
         return "duplicate PID";
     return NULL;
 }
@@ -256,7 +263,7 @@ static void add_process(char tokens[][TOKEN_LEN], int count, int line_no,
     Pcb *process;
     const char *error;
 
-    if (count != 5) {
+    if (count != PROCESS_TOKEN_COUNT) {
         printf("Line %d ignored: expected <name> <pid> <burst> <io_start> <io_duration>\n", line_no);
         return;
     }
@@ -266,10 +273,10 @@ static void add_process(char tokens[][TOKEN_LEN], int count, int line_no,
     }
     memset(&draft, 0, sizeof(draft));
     snprintf(draft.name, NAME_LEN, "%s", tokens[0]);
-    if (!parse_number(tokens[1], &draft.id) ||
-        !parse_number(tokens[2], &draft.burst) ||
+    if (!parse_number(tokens[1], &draft.pid) ||
+        !parse_number(tokens[2], &draft.burst_time) ||
         !parse_io_field(tokens[3], &draft.io_start) ||
-        !parse_io_field(tokens[4], &draft.io_time)) {
+        !parse_io_field(tokens[4], &draft.io_duration)) {
         printf("Line %d ignored: numbers must be whole values from 0 to 100000 ('-' means no I/O)\n", line_no);
         return;
     }
@@ -278,7 +285,7 @@ static void add_process(char tokens[][TOKEN_LEN], int count, int line_no,
         printf("Line %d ignored: %s\n", line_no, error);
         return;
     }
-    if (draft.io_time == 0)
+    if (draft.io_duration == 0)
         draft.io_start = 0;
 
     process = malloc(sizeof(Pcb));
@@ -297,7 +304,7 @@ static void add_event(EventList *events, EventType type, char tokens[][TOKEN_LEN
     int id;
     int time;
 
-    if (count != 3 || !parse_number(tokens[1], &id) ||
+    if (count != EVENT_TOKEN_COUNT || !parse_number(tokens[1], &id) ||
         !parse_number(tokens[2], &time) || id <= 0) {
         if (type == EVENT_KILL)
             printf("Line %d ignored: expected KILL <pid> <kill_time>\n", line_no);
@@ -379,18 +386,18 @@ static void kill_process(Scheduler *scheduler, Pcb *process)
         queue_remove(&scheduler->waiting, process);
 
     process->io_left = 0;
-    process->killed = 1;
+    process->killed = true;
     process->finish_time = scheduler->clock;
     process->state = STATE_TERMINATED;
     queue_add(&scheduler->finished, process);
-    printf("[t=%d] %s (%d) killed\n", scheduler->clock, process->name, process->id);
+    printf("[t=%d] %s (%d) killed\n", scheduler->clock, process->name, process->pid);
 }
 
 static void show_status(const Scheduler *scheduler, const Pcb *process)
 {
     printf("[t=%d] STATUS %s (%d): %s, cpu %d/%d, io left %d\n", scheduler->clock,
-           process->name, process->id, state_names[process->state], process->cpu_done,
-           process->burst, process->io_left);
+           process->name, process->pid, state_names[process->state], process->cpu_done,
+           process->burst_time, process->io_left);
 }
 
 static void apply_events(Scheduler *scheduler, HashMap *map, EventList *events)
@@ -420,7 +427,7 @@ static void pick_process(Scheduler *scheduler)
         return;
     scheduler->running->state = STATE_RUNNING;
     printf("[t=%d] %s (%d) running\n", scheduler->clock,
-           scheduler->running->name, scheduler->running->id);
+           scheduler->running->name, scheduler->running->pid);
 }
 
 static void update_waiting(Scheduler *scheduler)
@@ -435,7 +442,7 @@ static void update_waiting(Scheduler *scheduler)
             process->state = STATE_READY;
             queue_add(&scheduler->ready, process);
             printf("[t=%d] %s (%d) I/O done, back to ready\n",
-                   scheduler->clock, process->name, process->id);
+                   scheduler->clock, process->name, process->pid);
         } else {
             queue_add(&scheduler->waiting, process);
         }
@@ -457,18 +464,18 @@ static void run_tick(Scheduler *scheduler)
 
     if (current == NULL)
         return;
-    if (current->cpu_done == current->burst) {
+    if (current->cpu_done == current->burst_time) {
         current->finish_time = scheduler->clock;
         current->state = STATE_TERMINATED;
         queue_add(&scheduler->finished, current);
         scheduler->running = NULL;
-        printf("[t=%d] %s (%d) finished\n", scheduler->clock, current->name, current->id);
-    } else if (current->io_time > 0 && current->cpu_done == current->io_start) {
-        current->io_left = current->io_time;
+        printf("[t=%d] %s (%d) finished\n", scheduler->clock, current->name, current->pid);
+    } else if (current->io_duration > 0 && current->cpu_done == current->io_start) {
+        current->io_left = current->io_duration;
         current->state = STATE_WAITING;
         queue_add(&scheduler->waiting, current);
         scheduler->running = NULL;
-        printf("[t=%d] %s (%d) started I/O\n", scheduler->clock, current->name, current->id);
+        printf("[t=%d] %s (%d) started I/O\n", scheduler->clock, current->name, current->pid);
     }
 }
 
@@ -503,7 +510,7 @@ static void print_results(Scheduler *scheduler, ProcessList *processes)
     if (sorted == NULL)
         memory_error();
     while ((process = queue_take(&scheduler->finished)) != NULL)
-        sorted[process->order] = process;
+        sorted[process->input_order] = process;
 
     printf("\n%-6s %-12s %-6s %-6s %-14s %-11s %-8s\n",
            "PID", "Name", "CPU", "IO", "Status", "Turnaround", "Waiting");
@@ -511,12 +518,12 @@ static void print_results(Scheduler *scheduler, ProcessList *processes)
         process = sorted[position];
         if (process->killed) {
             snprintf(status, sizeof(status), "KILLED at %d", process->finish_time);
-            printf("%-6d %-12s %-6d %-6d %-14s %-11s %-8s\n", process->id, process->name,
-                   process->burst, process->io_time, status, "-", "-");
+            printf("%-6d %-12s %-6d %-6d %-14s %-11s %-8s\n", process->pid, process->name,
+                   process->burst_time, process->io_duration, status, "-", "-");
         } else {
-            printf("%-6d %-12s %-6d %-6d %-14s %-11d %-8d\n", process->id, process->name,
-                   process->burst, process->io_time, "OK", process->finish_time,
-                   process->finish_time - process->burst);
+            printf("%-6d %-12s %-6d %-6d %-14s %-11d %-8d\n", process->pid, process->name,
+                   process->burst_time, process->io_duration, "OK", process->finish_time,
+                   process->finish_time - process->burst_time);
         }
     }
     free(sorted);
